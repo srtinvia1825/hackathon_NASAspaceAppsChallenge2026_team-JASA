@@ -4,6 +4,8 @@
 
 In microgravity environments (such as the International Space Station), fire behaves radically differently than on Earth—forming spherical flames, propagating under unique atmospheric conditions, and posing critical risks to crewed missions. This project leverages trained machine learning models to transform complex telemetry, research papers, and experimental logs into actionable, easy-to-navigate insights.
 
+The app's web page: https://hackathon-nasa-space-apps-challenge-2026-team-jasa.streamlit.app/
+
 ---
 
 ##  Key Objectives
@@ -39,3 +41,4 @@ flame-in-freefall/
 ├── docs/                   # Technical documentation and taxonomy guides
 ├── requirements.txt        # Project dependencies
 └── README.md               # Project documentation
+
