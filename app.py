@@ -37,16 +37,15 @@ with st.sidebar:
 
     st.divider()
 
-    # 2. Explorador de documentos en las carpetas de categorías
+    # 2. Explorador de documentos en carpetas raíz del repositorio (GitHub) o en data/ (local)
     project_dir = os.path.dirname(os.path.abspath(__file__))
     data_dir = os.path.join(project_dir, "data")
-    os.makedirs(data_dir, exist_ok=True)
     category_names = [
         "Researcher´s guide to combustion science",
         "ACME", "BASS", "DAFT", "FLEX", "SAME", "SPICE", "Saffire", "SLICE"
     ]
 
-    # Palabras clave de respaldo para asociar archivos sueltos en data/ si no están en subcarpetas
+    # Palabras clave de respaldo para asociar archivos sueltos si no están en subcarpetas
     category_keywords = {
         "Researcher´s guide to combustion science": ["combustion", "guide", "mini-book", "np-2015"],
         "ACME": ["acme"],
@@ -62,32 +61,63 @@ with st.sidebar:
     ignored_dirs = {".git", ".venv", ".venv-1", ".py", ".vscode", "__pycache__", "index_cache", "assets"}
     supported_extensions = (".pdf", ".csv", ".xlsx", ".docx", ".pptx", ".txt", ".md", ".json")
 
-    def find_category_dir(parent, category):
-        """Busca un directorio de categoría dentro de data/ (o raíz sin entrar en venvs)."""
+    def matches_category_name(dir_name, category):
+        name_cf = dir_name.casefold()
+        cat_cf = category.casefold()
+        if name_cf == cat_cf:
+            return True
+        if cat_cf.startswith("researcher") and name_cf.startswith("researcher"):
+            return True
+        return False
+
+    def find_category_dir(parent, category, skip_dirs=()):
+        """Busca un directorio de categoría (incluye subdirectorios como SLICE/SAME)."""
         if not os.path.isdir(parent):
             return None
+        skip_set = ignored_dirs | set(skip_dirs)
         for entry in os.scandir(parent):
-            if entry.is_dir() and entry.name not in ignored_dirs and entry.name.casefold() == category.casefold():
-                return entry.path
+            if entry.is_dir() and entry.name not in skip_set and not entry.name.startswith("."):
+                if matches_category_name(entry.name, category):
+                    return entry.path
         for entry in os.scandir(parent):
-            if entry.is_dir() and entry.name not in ignored_dirs and not entry.name.startswith("."):
-                result = find_category_dir(entry.path, category)
+            if entry.is_dir() and entry.name not in skip_set and not entry.name.startswith("."):
+                result = find_category_dir(entry.path, category, skip_dirs=skip_dirs)
                 if result:
                     return result
         return None
 
+    # Paso 1: Buscar primero en las carpetas externas de la raíz del repositorio (GitHub)
+    root_dirs = {
+        folder: find_category_dir(project_dir, folder, skip_dirs=("data", "Data"))
+        for folder in category_names
+    }
+    using_root_folders = any(root_dirs.values())
+
     category_dirs = {}
     document_sources = []
-    for folder in category_names:
-        # Buscar primero en data/ y luego en carpetas de nivel superior del proyecto
-        target_dir = find_category_dir(data_dir, folder)
-        if not target_dir:
-            candidate = os.path.join(project_dir, folder)
-            if os.path.isdir(candidate):
-                target_dir = candidate
-        category_dirs[folder] = target_dir
-        if target_dir:
-            document_sources.append(target_dir)
+    display_names = {}
+
+    if using_root_folders:
+        search_base = project_dir
+        for folder in category_names:
+            target_dir = root_dirs[folder]
+            category_dirs[folder] = target_dir
+            if target_dir:
+                document_sources.append(target_dir)
+                display_names[folder] = os.path.basename(target_dir)
+            else:
+                display_names[folder] = folder
+    else:
+        # Respaldo local (VSCode): buscar dentro de data/ si existe
+        search_base = data_dir
+        for folder in category_names:
+            target_dir = find_category_dir(data_dir, folder) if os.path.isdir(data_dir) else None
+            category_dirs[folder] = target_dir
+            if target_dir:
+                document_sources.append(target_dir)
+                display_names[folder] = os.path.basename(target_dir)
+            else:
+                display_names[folder] = folder
 
     known_category_paths = {
         os.path.normcase(os.path.abspath(p))
@@ -95,19 +125,20 @@ with st.sidebar:
         if p
     }
 
-    # Incluir cualquier otra subcarpeta adicional dentro de data/ que no esté en category_names
+    # Incluir cualquier otra carpeta adicional con documentos en la raíz activa
     extra_dirs = {}
-    if os.path.isdir(data_dir):
-        for entry in sorted(os.scandir(data_dir), key=lambda e: e.name.casefold()):
-            if entry.is_dir() and not entry.name.startswith("."):
+    if os.path.isdir(search_base):
+        skip_extra = ignored_dirs | ({"data", "Data"} if using_root_folders else set())
+        for entry in sorted(os.scandir(search_base), key=lambda e: e.name.casefold()):
+            if entry.is_dir() and entry.name not in skip_extra and not entry.name.startswith("."):
                 norm_path = os.path.normcase(os.path.abspath(entry.path))
                 if norm_path not in known_category_paths:
                     extra_dirs[entry.name] = entry.path
                     document_sources.append(entry.path)
 
-    # Incluir archivos sueltos en la raíz de data/ (todas las extensiones soportadas)
+    # Archivos sueltos solo cuando se usa la carpeta data/ local (evita listar README.md de la raíz)
     loose_files = []
-    if os.path.isdir(data_dir):
+    if not using_root_folders and os.path.isdir(data_dir):
         loose_files = sorted(
             filename
             for filename in os.listdir(data_dir)
@@ -135,18 +166,22 @@ with st.sidebar:
                     found_files.append(os.path.relpath(os.path.join(root, filename), target_dir))
         return sorted(found_files)
 
-    # Paso A: Documentos dentro de las carpetas de las 9 categorías
+    # Paso A: Documentos dentro de las carpetas de las categorías
     for folder in category_names:
         target_dir = category_dirs[folder]
-        categories[folder] = list_folder_documents(target_dir) if target_dir else []
+        label = display_names[folder]
+        categories[label] = list_folder_documents(target_dir) if target_dir else []
 
-    # Carpetas adicionales encontradas en data/
+    # Carpetas adicionales encontradas (solo si contienen documentos soportados)
     for folder, target_dir in extra_dirs.items():
-        categories[folder] = list_folder_documents(target_dir)
+        extra_docs = list_folder_documents(target_dir)
+        if extra_docs:
+            categories[folder] = extra_docs
 
-    # Paso B: Si alguna carpeta está vacía, asociar archivos sueltos en la raíz de data/
+    # Paso B: Si alguna carpeta está vacía, asociar archivos sueltos
     for folder, kws in category_keywords.items():
-        if not categories.get(folder):
+        label = display_names[folder]
+        if not categories.get(label):
             matched = []
             for f in loose_files:
                 if f in assigned_loose_files:
@@ -155,9 +190,9 @@ with st.sidebar:
                 if any(kw in f_lower for kw in kws):
                     matched.append(f)
                     assigned_loose_files.add(f)
-            categories[folder] = sorted(matched)
+            categories[label] = sorted(matched)
 
-    # Paso C: Documentos sueltos adicionales en data/ que no coincidan con las categorías
+    # Paso C: Documentos sueltos adicionales que no coincidan con las categorías
     other_files = [f for f in loose_files if f not in assigned_loose_files]
     total_sidebar_docs = sum(len(v) for v in categories.values()) + len(other_files)
 
