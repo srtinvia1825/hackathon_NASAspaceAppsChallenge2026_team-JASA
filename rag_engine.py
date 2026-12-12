@@ -58,7 +58,8 @@ CATEGORY_KEYWORDS: Dict[str, Set[str]] = {
     },
     "Researcher´s guide to combustion science": {
         "combustion science", "reduced gravity", "mini-book", "np-2015",
-        "researcher guide", "researcher's guide", "guía de combustión", "guia de combustion"
+        "researcher guide", "researcher's guide", "researcher´s guide",
+        "guía de combustión", "guia de combustion"
     },
 }
 
@@ -115,7 +116,7 @@ def filter_chunks_by_category(chunks: List[Dict], category: str) -> List[Dict]:
         if cat_lower == "slice":
             if "slice" in folder_parts and "same" not in folder_parts:
                 filtered.append(chunk)
-        elif cat_lower == "researcher´s guide to combustion science":
+        elif cat_lower.startswith("researcher"):
             if "researcher" in source_lower:
                 filtered.append(chunk)
         elif cat_lower in folder_parts:
@@ -289,15 +290,42 @@ class RAGEngine:
         self._last_data_dir = "data"
         self._just_refreshed = False
 
+    def _discover_default_sources(self) -> List[str]:
+        """Descubre carpetas NASA en la raíz del proyecto (GitHub) o en data/ como respaldo."""
+        project_dir = os.path.dirname(os.path.abspath(__file__))
+        ignored = {".git", ".venv", ".venv-1", ".py", ".vscode", "__pycache__", "index_cache", "assets", "data"}
+        target_names = ("acme", "bass", "daft", "flex", "same", "spice", "saffire", "slice")
+        sources = []
+
+        for entry in sorted(os.scandir(project_dir), key=lambda e: e.name.casefold()):
+            if not entry.is_dir() or entry.name in ignored or entry.name.startswith("."):
+                continue
+            name_cf = entry.name.casefold()
+            if name_cf in target_names or name_cf.startswith("researcher"):
+                sources.append(entry.path)
+                if name_cf == "slice":
+                    for sub in os.scandir(entry.path):
+                        if sub.is_dir() and sub.name.casefold() == "same":
+                            sources.insert(0, sub.path)
+
+        if sources:
+            return sources
+
+        data_path = os.path.join(project_dir, "data")
+        return [data_path] if os.path.isdir(data_path) else []
+
     def _collect_valid_files(self, data_dir) -> List[Tuple[str, str]]:
         """Recopila todos los archivos válidos manteniendo rutas relativas consistentes."""
-        if isinstance(data_dir, (str, os.PathLike)):
-            data_sources = [os.fspath(data_dir)]
+        if data_dir is None:
+            data_sources = self._discover_default_sources()
+        elif isinstance(data_dir, (str, os.PathLike)):
+            candidate = os.fspath(data_dir)
+            if candidate == "data" and not os.path.isdir(candidate):
+                data_sources = self._discover_default_sources()
+            else:
+                data_sources = [candidate]
         else:
             data_sources = [os.fspath(source) for source in data_dir]
-
-        if len(data_sources) == 1 and not os.path.exists(data_sources[0]):
-            os.makedirs(data_sources[0], exist_ok=True)
 
         valid_files = []
         seen_files = set()
