@@ -37,8 +37,9 @@ with st.sidebar:
 
     st.divider()
 
-    # 2. Explorador de documentos en data/
-    data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+    # 2. Explorador de documentos en las carpetas de categorías
+    project_dir = os.path.dirname(os.path.abspath(__file__))
+    data_dir = os.path.join(project_dir, "data")
     os.makedirs(data_dir, exist_ok=True)
     category_names = [
         "Researcher´s guide to combustion science",
@@ -58,44 +59,120 @@ with st.sidebar:
         "SLICE": ["slice"],
     }
 
-    categories = {}
-    assigned_files = set()
+    ignored_dirs = {".git", ".venv", ".venv-1", ".py", ".vscode", "__pycache__", "index_cache", "assets"}
+    supported_extensions = (".pdf", ".csv", ".xlsx", ".docx", ".pptx", ".txt", ".md", ".json")
 
-    # Paso A: Buscar primero dentro de subcarpetas reales
+    def find_category_dir(parent, category):
+        """Busca un directorio de categoría dentro de data/ (o raíz sin entrar en venvs)."""
+        if not os.path.isdir(parent):
+            return None
+        for entry in os.scandir(parent):
+            if entry.is_dir() and entry.name not in ignored_dirs and entry.name.casefold() == category.casefold():
+                return entry.path
+        for entry in os.scandir(parent):
+            if entry.is_dir() and entry.name not in ignored_dirs and not entry.name.startswith("."):
+                result = find_category_dir(entry.path, category)
+                if result:
+                    return result
+        return None
+
+    category_dirs = {}
+    document_sources = []
     for folder in category_names:
-        target_dir = os.path.join(data_dir, folder)
+        # Buscar primero en data/ y luego en carpetas de nivel superior del proyecto
+        target_dir = find_category_dir(data_dir, folder)
+        if not target_dir:
+            candidate = os.path.join(project_dir, folder)
+            if os.path.isdir(candidate):
+                target_dir = candidate
+        category_dirs[folder] = target_dir
+        if target_dir:
+            document_sources.append(target_dir)
+
+    known_category_paths = {
+        os.path.normcase(os.path.abspath(p))
+        for p in category_dirs.values()
+        if p
+    }
+
+    # Incluir cualquier otra subcarpeta adicional dentro de data/ que no esté en category_names
+    extra_dirs = {}
+    if os.path.isdir(data_dir):
+        for entry in sorted(os.scandir(data_dir), key=lambda e: e.name.casefold()):
+            if entry.is_dir() and not entry.name.startswith("."):
+                norm_path = os.path.normcase(os.path.abspath(entry.path))
+                if norm_path not in known_category_paths:
+                    extra_dirs[entry.name] = entry.path
+                    document_sources.append(entry.path)
+
+    # Incluir archivos sueltos en la raíz de data/ (todas las extensiones soportadas)
+    loose_files = []
+    if os.path.isdir(data_dir):
+        loose_files = sorted(
+            filename
+            for filename in os.listdir(data_dir)
+            if os.path.isfile(os.path.join(data_dir, filename))
+            and filename.lower().endswith(supported_extensions)
+            and not filename.startswith(".")
+        )
+        document_sources.extend(os.path.join(data_dir, f) for f in loose_files)
+
+    categories = {}
+    assigned_loose_files = set()
+
+    def list_folder_documents(target_dir):
+        """Lista documentos de una carpeta excluyendo subcarpetas que pertenecen a otra categoría."""
         found_files = []
-        if os.path.isdir(target_dir):
-            for root, _, filenames in os.walk(target_dir):
-                for filename in filenames:
-                    if filename.lower().endswith(".pdf") and not filename.startswith("."):
-                        found_files.append(os.path.relpath(os.path.join(root, filename), target_dir))
-                        assigned_files.add(filename)
-        categories[folder] = sorted(found_files)
+        target_norm = os.path.normcase(os.path.abspath(target_dir))
+        for root, dirnames, filenames in os.walk(target_dir):
+            dirnames[:] = [
+                d for d in sorted(dirnames)
+                if not d.startswith(".")
+                and os.path.normcase(os.path.abspath(os.path.join(root, d))) not in (known_category_paths - {target_norm})
+            ]
+            for filename in sorted(filenames):
+                if filename.lower().endswith(supported_extensions) and not filename.startswith("."):
+                    found_files.append(os.path.relpath(os.path.join(root, filename), target_dir))
+        return sorted(found_files)
 
-    # Paso B: Si alguna carpeta está vacía, buscar en PDFs sueltos en la raíz de data/
-    loose_pdfs = [
-        f for f in os.listdir(data_dir)
-        if os.path.isfile(os.path.join(data_dir, f)) and f.lower().endswith(".pdf") and not f.startswith(".")
-    ]
+    # Paso A: Documentos dentro de las carpetas de las 9 categorías
+    for folder in category_names:
+        target_dir = category_dirs[folder]
+        categories[folder] = list_folder_documents(target_dir) if target_dir else []
 
+    # Carpetas adicionales encontradas en data/
+    for folder, target_dir in extra_dirs.items():
+        categories[folder] = list_folder_documents(target_dir)
+
+    # Paso B: Si alguna carpeta está vacía, asociar archivos sueltos en la raíz de data/
     for folder, kws in category_keywords.items():
-        if not categories[folder]:
+        if not categories.get(folder):
             matched = []
-            for f in loose_pdfs:
+            for f in loose_files:
+                if f in assigned_loose_files:
+                    continue
                 f_lower = f.lower()
                 if any(kw in f_lower for kw in kws):
                     matched.append(f)
-                    assigned_files.add(f)
+                    assigned_loose_files.add(f)
             categories[folder] = sorted(matched)
 
-    # Paso C: Documentos adicionales que no coincidan con las 9 carpetas
-    other_pdfs = [f for f in loose_pdfs if f not in assigned_files]
+    # Paso C: Documentos sueltos adicionales en data/ que no coincidan con las categorías
+    other_files = [f for f in loose_files if f not in assigned_loose_files]
+    total_sidebar_docs = sum(len(v) for v in categories.values()) + len(other_files)
 
     logo_col, title_col = st.columns([1, 4])
+    logo_path = os.path.join(project_dir, "assets", "nasa-logo.png")
+    if not os.path.isfile(logo_path):
+        fallback_logo = os.path.join(project_dir, "nasa-logo.png")
+        if os.path.isfile(fallback_logo):
+            logo_path = fallback_logo
 
     with logo_col:
-        st.image("assets/nasa-logo.png", width=36)
+        if os.path.isfile(logo_path):
+            st.image(logo_path, width=36)
+        else:
+            st.warning("NASA logo not found. Include assets/nasa-logo.png in the repository.")
 
     with title_col:
         st.markdown(
@@ -103,33 +180,50 @@ with st.sidebar:
             unsafe_allow_html=True
         )
 
+    st.caption(f"📚 {total_sidebar_docs} documentos disponibles")
+
     for folder, folder_files in categories.items():
-        with st.expander(f"📁 {folder}", expanded=False):
+        with st.expander(f"📁 {folder} ({len(folder_files)})", expanded=False):
             if folder_files:
                 for filename in folder_files:
                     st.markdown(f"- 📄 `{filename}`")
             else:
-                st.info("No PDF files found in this folder.")
+                st.info("No supported documents found in this folder.")
 
-    if other_pdfs:
-        with st.expander("📁 Other Documents", expanded=False):
-            for filename in other_pdfs:
+    if other_files:
+        with st.expander(f"📁 Other Documents ({len(other_files)})", expanded=False):
+            for filename in other_files:
                 st.markdown(f"- 📄 `{filename}`")
     
     # Botón para reindexar
     reindex = st.button("Reindex Documents", use_container_width=True)
 
-# Inicializar motor RAG en el estado de la sesión
-if "rag" not in st.session_state or reindex:
-    with st.spinner("Loading documents and building index..."):
-        try:
-            rag = RAGEngine(api_key=api_key)
-            rag.load_data(data_dir=data_dir)
-            rag.build_index(force_refresh=reindex)
-            st.session_state["rag"] = rag
-        except Exception as e:
-            st.error(f"Error critical initializing RAG: {e}")
-            st.stop()
+@st.cache_resource(show_spinner=False)
+def init_rag_engine(key: str, sources_tuple: tuple, refresh_nonce: int = 0) -> RAGEngine:
+    rag = RAGEngine(api_key=key)
+    rag.load_data(data_dir=list(sources_tuple), force_refresh=(refresh_nonce > 0))
+    rag.build_index(force_refresh=False)
+    return rag
+
+if "rag_refresh_nonce" not in st.session_state:
+    st.session_state["rag_refresh_nonce"] = 0
+
+if reindex:
+    st.session_state["rag_refresh_nonce"] += 1
+    init_rag_engine.clear()
+
+# Inicializar motor RAG en caché compartida de Streamlit
+with st.spinner("Loading documents and building index..."):
+    try:
+        rag = init_rag_engine(
+            api_key,
+            tuple(document_sources),
+            st.session_state["rag_refresh_nonce"],
+        )
+        st.session_state["rag"] = rag
+    except Exception as e:
+        st.error(f"Error critical initializing RAG: {e}")
+        st.stop()
 
 # Historial de conversación
 if "messages" not in st.session_state:
@@ -139,6 +233,14 @@ if "messages" not in st.session_state:
 
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
+        # Mostrar categoría si existe
+        if msg["role"] == "assistant" and "category" in msg:
+            category = msg["category"]
+            if category == "global":
+                st.caption("🔍 Búsqueda global en todos los documentos")
+            elif category != "none":
+                st.caption(f"🔍 Priorizando categoría: **{category}** (+ búsqueda global)")
+        
         st.markdown(msg["content"])
         if "sources" in msg and msg["sources"]:
             with st.expander("📚 Checked sources"):
@@ -158,7 +260,14 @@ if user_prompt := st.chat_input("Ask anything about the loaded data..."):
         with st.spinner("Searching data..."):
             try:
                 rag: RAGEngine = st.session_state["rag"]
-                result = rag.query(user_prompt, top_k=4)
+                result = rag.query(user_prompt, top_k=5)
+                
+                # Mostrar categoría detectada
+                category = result.get("category", "global")
+                if category == "global":
+                    st.caption("🔍 Búsqueda global en todos los documentos")
+                elif category != "none":
+                    st.caption(f"🔍 Priorizando categoría: **{category}** (+ búsqueda global)")
                 
                 st.markdown(result["answer"])
                 
@@ -171,7 +280,8 @@ if user_prompt := st.chat_input("Ask anything about the loaded data..."):
                 st.session_state.messages.append({
                     "role": "assistant",
                     "content": result["answer"],
-                    "sources": result["sources"]
+                    "sources": result["sources"],
+                    "category": category
                 })
             except Exception as e:
                 error_msg = f"An error occurred while processing your query: {e}"
