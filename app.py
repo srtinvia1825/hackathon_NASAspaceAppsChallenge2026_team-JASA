@@ -177,8 +177,3 @@ if user_prompt := st.chat_input("Ask anything about the loaded data..."):
                 error_msg = f"An error occurred while processing your query: {e}"
                 st.error(error_msg)
                 st.session_state.messages.append({"role": "assistant", "content": error_msg})
-
-            except Exception as e:
-                error_msg = f"An error occurred while processing your query: {e}"
-                st.error(error_msg)
-                st.session_state.messages.append({"role": "assistant", "content": error_msg})
